@@ -58,7 +58,6 @@ search_dorking:
     - 'site:apply.workable.com ("AI Engineer" OR "LLM" OR "RAG" OR "Generative AI" OR "Chatbot") "remote"'
     - 'site:jobs.smartrecruiters.com ("AI Engineer" OR "LLM" OR "RAG" OR "Generative AI") "remote"'
     - '(site:glints.com OR site:kalibrr.com OR site:id.jobstreet.com) ("AI Engineer" OR "LLM" OR "RAG" OR "Generative AI" OR "Python AI") ("remote" OR "WFH")'
-    
     freeserp:
     enabled: true
     base_url: "https://freeserp.ai/api.php"
