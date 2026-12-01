@@ -76,7 +76,7 @@ search_dorking:
       - '"apply.workable.com" ("AI Engineer" OR "LLM" OR "Chatbot") "remote"'
       - '("hiring" OR "careers") ("AI Engineer" OR "RAG" OR "LLM") ("remote" OR "worldwide" OR "async")'
     startup_discovery:
-      enabled: true
+      enabled: false
       max_results: 10
       min_dr: 10
       categories:
