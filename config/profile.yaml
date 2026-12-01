@@ -17,20 +17,25 @@ candidate:
       detail: "Building context-aware chatbots, hybrid semantic search, and automated document Q&A over PDFs, internal wikis, and databases."
     - name: "AI-Powered Business Process Automation & Solutions"
       detail: "Developing custom Python/webhook automations, Telegram/Slack AI bots, and API orchestration pipelines for operational efficiency."
+      # --- 2 SKILL BARU UNTUK PERLUASAN CAKUPAN (AI EVALUATION & DATA OPS) ---
+    - name: "AI Model Evaluation, RLHF & Prompt Quality Assurance"
+      detail: "Evaluating chatbot conversations, comparative LLM output ranking, prompt creation, rubric-based quality scoring, and rigorous fact-checking in English."
+    - name: "High-Accuracy Data Operations, Verification & Online Research"
+      detail: "Structured data entry, spreadsheet/database management, cross-source data verification, digital record organization, and web research with high attention to detail."
 
 scoring:
   min_score: 72
-  max_cards_per_run: 8
-  max_candidates_per_run: 60
+  max_cards_per_run: 12
+  max_candidates_per_run: 100
   batch_size: 6
   state_retention_days: 30
 
 prefilter:
   # Diperluas agar judul dengan istilah setara (openai, chatbot, automation, integration, dll.) tidak terbuang
   title_include_patterns:
-    - "\\b(ai|llm|rag|genai|generative|machine learning|ml|nlp|agent|agentic|prompt|forward deployed|applied scientist|inference|embedding|vector|model|context|openai|anthropic|gemini|langchain|chatbot|conversational|automation|integration)\\b"
+    - "\\b(ai|llm|rag|genai|generative|machine learning|ml|nlp|agent|agentic|prompt|forward deployed|applied scientist|inference|embedding|vector|model|context|openai|anthropic|gemini|langchain|chatbot|conversational|automation|integration|evaluation|evaluator|trainer|training|rlhf|rater|annotation|data entry|data specialist|data clerk|research)\\b"
   include_patterns:
-    - "\\b(ai|llm|rag|genai|generative ai|agentic|ai agent|langchain|llamaindex|vector|embedding|ollama|vllm|context engineering|prompt engineer|nlp|mlops|ai engineer|ai architect|ai systems|openai|anthropic|fastapi|chatbot|semantic search|webhook|automation)\\b"
+    - "\\b(ai|llm|rag|genai|generative ai|agentic|ai agent|langchain|llamaindex|vector|embedding|ollama|vllm|context engineering|prompt engineer|nlp|mlops|ai engineer|ai architect|ai systems|openai|anthropic|fastapi|chatbot|semantic search|webhook|automation|fact-check|fact-checking|rlhf|data entry|spreadsheet|spreadsheets|database|data verification|online research|will train)\\b"
   exclude_patterns:
     - "\\b(us citizens? only|must reside in the us|us work authorization required|security clearance required|on-site only|onsite only)\\b"
 
@@ -39,6 +44,11 @@ direct_sources:
   enable_arbeitnow: true
   enable_remoteok: true
   enable_weworkremotely: true
+  weworkremotely_max_entries: 40
+  weworkremotely_rss_urls:
+    - "https://weworkremotely.com/categories/remote-programming-jobs.rss"
+    - "https://weworkremotely.com/categories/all-other-remote-jobs.rss"
+  timeout_seconds: 20.0
   enable_hackernews: true
   greenhouse_boards:
     - "anthropic"
@@ -58,11 +68,15 @@ search_dorking:
     - 'site:apply.workable.com ("AI Engineer" OR "LLM" OR "RAG" OR "Generative AI" OR "Chatbot") "remote"'
     - 'site:jobs.smartrecruiters.com ("AI Engineer" OR "LLM" OR "RAG" OR "Generative AI") "remote"'
     - '(site:glints.com OR site:kalibrr.com OR site:id.jobstreet.com) ("AI Engineer" OR "LLM" OR "RAG" OR "Generative AI" OR "Python AI") ("remote" OR "WFH")'
+    - 'site:weworkremotely.com ("AI Prompt" OR "AI Evaluation" OR "AI Training" OR "Data Entry" OR "Data Specialist") ("Anywhere in the World" OR "Asia Only")'
+    - '(site:remotive.com OR site:workingnomads.com OR site:wellfound.com) ("AI Trainer" OR "Prompt Evaluator" OR "RLHF" OR "Data Entry Specialist") "remote"'
+    - '("DataAnnotation" OR "Outlier" OR "Telus International" OR "Appen" OR "Welocalize") ("AI" OR "Prompt" OR "Evaluator" OR "Rater") ("remote" OR "Asia" OR "worldwide")'
+    - '("Part-Time" OR "Contract" OR "Flexible") ("Data Entry Clerk" OR "Data Entry Specialist" OR "Data Verification" OR "Online Research") ("remote" OR "Anywhere in the World")'
   freeserp:
     enabled: true
     base_url: "https://freeserp.ai/api.php"
     timeout_seconds: 15.0
-    max_results_per_query: 10
+    max_results_per_query: 15
     delay_seconds: 1.5
     days_lookback: 14
     fresh: 1
@@ -75,6 +89,10 @@ search_dorking:
       - '"jobs.ashbyhq.com" ("AI Engineer" OR "LLM" OR "Applied AI") "remote"'
       - '"apply.workable.com" ("AI Engineer" OR "LLM" OR "Chatbot") "remote"'
       - '("hiring" OR "careers") ("AI Engineer" OR "RAG" OR "LLM") ("remote" OR "worldwide" OR "async")'
+      - '"weworkremotely.com" ("Prompt Engineering" OR "AI Evaluation" OR "Data Entry") ("Asia Only" OR "Anywhere in the World")'
+      - '("AI Trainer" OR "Prompt Evaluator" OR "AI Rater" OR "RLHF") ("remote" OR "worldwide" OR "hourly")'
+      - '("Data Entry Specialist" OR "Data Entry Clerk" OR "Data Verification") ("remote" OR "part-time" OR "contract") ("spreadsheet" OR "database")'
+      - '("will train" OR "no experience required") ("AI" OR "Data Entry" OR "Research") ("remote" OR "worldwide")'
     startup_discovery:
       enabled: false
       max_results: 10
