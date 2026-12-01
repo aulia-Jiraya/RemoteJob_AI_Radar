@@ -58,6 +58,32 @@ search_dorking:
     - 'site:apply.workable.com ("AI Engineer" OR "LLM" OR "RAG" OR "Generative AI" OR "Chatbot") "remote"'
     - 'site:jobs.smartrecruiters.com ("AI Engineer" OR "LLM" OR "RAG" OR "Generative AI") "remote"'
     - '(site:glints.com OR site:kalibrr.com OR site:id.jobstreet.com) ("AI Engineer" OR "LLM" OR "RAG" OR "Generative AI" OR "Python AI") ("remote" OR "WFH")'
+    
+    freeserp:
+    enabled: true
+    base_url: "https://freeserp.ai/api.php"
+    timeout_seconds: 15.0
+    max_results_per_query: 10
+    delay_seconds: 1.5
+    days_lookback: 14
+    fresh: 1
+    lang: "en"
+    agent_name: "RemoteJobAIRadar/1.3"
+    project_name: "RemoteJob_AI_Radar"
+    queries:
+      - '"boards.greenhouse.io" ("AI Engineer" OR "LLM" OR "RAG") "remote"'
+      - '"jobs.lever.co" ("AI Engineer" OR "LLM" OR "RAG" OR "Automation") "remote"'
+      - '"jobs.ashbyhq.com" ("AI Engineer" OR "LLM" OR "Applied AI") "remote"'
+      - '"apply.workable.com" ("AI Engineer" OR "LLM" OR "Chatbot") "remote"'
+      - '("hiring" OR "careers") ("AI Engineer" OR "RAG" OR "LLM") ("remote" OR "worldwide" OR "async")'
+    startup_discovery:
+      enabled: true
+      max_results: 10
+      min_dr: 10
+      categories:
+        - "AI Agents & Autonomous"
+        - "AI Automation & Workflows"
+        - "LLM & Prompt Tools"
 
 llm:
   timeout_seconds: 75.0
