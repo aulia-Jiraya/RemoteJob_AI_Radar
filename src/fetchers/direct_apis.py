@@ -13,16 +13,25 @@ DEFAULT_HEADERS = {
     "Accept": "application/json, application/xml, text/xml;q=0.9, */*;q=0.8",
 }
 
+DEFAULT_WWR_RSS_URLS = [
+    "https://weworkremotely.com/categories/remote-programming-jobs.rss",
+    "https://weworkremotely.com/categories/all-other-remote-jobs.rss",
+]
+
 
 def _make_id(prefix: str, url: str) -> str:
     digest = hashlib.sha1(url.encode("utf-8")).hexdigest()[:10]
     return f"{prefix}_{digest}"
 
 
-def fetch_remotive(client: httpx.Client) -> list[JobItem]:
+def fetch_remotive(client: httpx.Client, timeout_sec: float = 20.0) -> list[JobItem]:
     jobs: list[JobItem] = []
     try:
-        resp = client.get("https://remotive.com/api/remote-jobs?limit=60", headers=DEFAULT_HEADERS, timeout=20.0)
+        resp = client.get(
+            "https://remotive.com/api/remote-jobs?limit=60",
+            headers=DEFAULT_HEADERS,
+            timeout=timeout_sec,
+        )
         resp.raise_for_status()
         for item in resp.json().get("jobs", []):
             url = item.get("url", "")
@@ -46,10 +55,14 @@ def fetch_remotive(client: httpx.Client) -> list[JobItem]:
     return jobs
 
 
-def fetch_arbeitnow(client: httpx.Client) -> list[JobItem]:
+def fetch_arbeitnow(client: httpx.Client, timeout_sec: float = 20.0) -> list[JobItem]:
     jobs: list[JobItem] = []
     try:
-        resp = client.get("https://www.arbeitnow.com/api/job-board-api", headers=DEFAULT_HEADERS, timeout=20.0)
+        resp = client.get(
+            "https://www.arbeitnow.com/api/job-board-api",
+            headers=DEFAULT_HEADERS,
+            timeout=timeout_sec,
+        )
         resp.raise_for_status()
         for item in resp.json().get("data", []):
             if not item.get("remote", False):
@@ -74,10 +87,14 @@ def fetch_arbeitnow(client: httpx.Client) -> list[JobItem]:
     return jobs
 
 
-def fetch_remoteok(client: httpx.Client) -> list[JobItem]:
+def fetch_remoteok(client: httpx.Client, timeout_sec: float = 20.0) -> list[JobItem]:
     jobs: list[JobItem] = []
     try:
-        resp = client.get("https://remoteok.com/api", headers=DEFAULT_HEADERS, timeout=20.0)
+        resp = client.get(
+            "https://remoteok.com/api",
+            headers=DEFAULT_HEADERS,
+            timeout=timeout_sec,
+        )
         resp.raise_for_status()
         data = resp.json()
         for item in data:
@@ -107,43 +124,64 @@ def fetch_remoteok(client: httpx.Client) -> list[JobItem]:
     return jobs
 
 
-def fetch_weworkremotely(client: httpx.Client) -> list[JobItem]:
+def fetch_weworkremotely(
+    client: httpx.Client,
+    cfg: dict | None = None,
+) -> list[JobItem]:
+    cfg = cfg or {}
+    rss_urls: list[str] = cfg.get("weworkremotely_rss_urls") or DEFAULT_WWR_RSS_URLS
+    max_entries = int(cfg.get("weworkremotely_max_entries", 40))
+    timeout_sec = float(cfg.get("timeout_seconds", 20.0))
+
     jobs: list[JobItem] = []
-    rss_url = "https://weworkremotely.com/categories/remote-programming-jobs.rss"
-    try:
-        resp = client.get(rss_url, headers=DEFAULT_HEADERS, timeout=20.0)
-        resp.raise_for_status()
-        feed = feedparser.parse(resp.text)
-        for entry in feed.entries[:40]:
-            url = entry.get("link", "")
-            if not url:
-                continue
-            raw_title = entry.get("title", "Untitled")
-            company, title = ("Unknown", raw_title)
-            if ":" in raw_title:
-                parts = raw_title.split(":", 1)
-                company, title = parts[0].strip(), parts[1].strip()
-            jobs.append(
-                JobItem(
-                    job_id=_make_id("wwr", url),
-                    title=title,
-                    company=company,
-                    url=url,
-                    source="WeWorkRemotely RSS",
-                    location=entry.get("region", "Remote"),
-                    description=entry.get("summary", ""),
-                    needs_smart_fetch=False,
+    seen_urls: set[str] = set()
+
+    for rss_url in rss_urls:
+        try:
+            resp = client.get(rss_url, headers=DEFAULT_HEADERS, timeout=timeout_sec)
+            resp.raise_for_status()
+            feed = feedparser.parse(resp.text)
+            for entry in feed.entries[:max_entries]:
+                url = entry.get("link", "").strip()
+                if not url or url in seen_urls:
+                    continue
+                seen_urls.add(url)
+
+                raw_title = entry.get("title", "Untitled")
+                company, title = ("Unknown", raw_title)
+                if ":" in raw_title:
+                    parts = raw_title.split(":", 1)
+                    company, title = parts[0].strip(), parts[1].strip()
+
+                jobs.append(
+                    JobItem(
+                        job_id=_make_id("wwr", url),
+                        title=title,
+                        company=company,
+                        url=url,
+                        source="WeWorkRemotely RSS",
+                        location=entry.get("region", "Remote"),
+                        description=entry.get("summary", ""),
+                        needs_smart_fetch=False,
+                    )
                 )
-            )
-    except Exception as exc:
-        logger.warning("WeWorkRemotely RSS fetch failed: %s", exc)
+        except Exception as exc:
+            logger.warning("WeWorkRemotely RSS fetch failed (%s): %s", rss_url, exc)
+
     return jobs
 
 
-def fetch_hackernews_jobs(client: httpx.Client, limit: int = 25) -> list[JobItem]:
+def fetch_hackernews_jobs(
+    client: httpx.Client,
+    limit: int = 25,
+    timeout_sec: float = 15.0,
+) -> list[JobItem]:
     jobs: list[JobItem] = []
     try:
-        ids_resp = client.get("https://hacker-news.firebaseio.com/v0/jobstories.json", timeout=15.0)
+        ids_resp = client.get(
+            "https://hacker-news.firebaseio.com/v0/jobstories.json",
+            timeout=timeout_sec,
+        )
         ids_resp.raise_for_status()
         story_ids = ids_resp.json()[:limit]
 
@@ -151,7 +189,7 @@ def fetch_hackernews_jobs(client: httpx.Client, limit: int = 25) -> list[JobItem
             try:
                 item_resp = client.get(
                     f"https://hacker-news.firebaseio.com/v0/item/{sid}.json",
-                    timeout=10.0,
+                    timeout=min(timeout_sec, 10.0),
                 )
                 if item_resp.status_code != 200:
                     return None
@@ -186,12 +224,16 @@ def fetch_hackernews_jobs(client: httpx.Client, limit: int = 25) -> list[JobItem
     return jobs
 
 
-def fetch_greenhouse_boards(client: httpx.Client, slugs: list[str]) -> list[JobItem]:
+def fetch_greenhouse_boards(
+    client: httpx.Client,
+    slugs: list[str],
+    timeout_sec: float = 15.0,
+) -> list[JobItem]:
     jobs: list[JobItem] = []
     for slug in slugs:
         api_url = f"https://boards-api.greenhouse.io/v1/boards/{slug}/jobs?content=true"
         try:
-            resp = client.get(api_url, headers=DEFAULT_HEADERS, timeout=15.0)
+            resp = client.get(api_url, headers=DEFAULT_HEADERS, timeout=timeout_sec)
             if resp.status_code == 404:
                 logger.info("Greenhouse board '%s' not found (404); skipping.", slug)
                 continue
@@ -218,12 +260,16 @@ def fetch_greenhouse_boards(client: httpx.Client, slugs: list[str]) -> list[JobI
     return jobs
 
 
-def fetch_lever_boards(client: httpx.Client, slugs: list[str]) -> list[JobItem]:
+def fetch_lever_boards(
+    client: httpx.Client,
+    slugs: list[str],
+    timeout_sec: float = 15.0,
+) -> list[JobItem]:
     jobs: list[JobItem] = []
     for slug in slugs:
         api_url = f"https://api.lever.co/v0/postings/{slug}?mode=json"
         try:
-            resp = client.get(api_url, headers=DEFAULT_HEADERS, timeout=15.0)
+            resp = client.get(api_url, headers=DEFAULT_HEADERS, timeout=timeout_sec)
             if resp.status_code == 404:
                 logger.info("Lever board '%s' not found (404); skipping.", slug)
                 continue
@@ -254,24 +300,26 @@ def fetch_lever_boards(client: httpx.Client, slugs: list[str]) -> list[JobItem]:
 
 def fetch_all_direct_sources(client: httpx.Client, cfg: dict) -> list[JobItem]:
     results: list[JobItem] = []
+    timeout_sec = float(cfg.get("timeout_seconds", 20.0))
+
     if cfg.get("enable_remotive", True):
-        results.extend(fetch_remotive(client))
+        results.extend(fetch_remotive(client, timeout_sec=timeout_sec))
     if cfg.get("enable_arbeitnow", True):
-        results.extend(fetch_arbeitnow(client))
+        results.extend(fetch_arbeitnow(client, timeout_sec=timeout_sec))
     if cfg.get("enable_remoteok", True):
-        results.extend(fetch_remoteok(client))
+        results.extend(fetch_remoteok(client, timeout_sec=timeout_sec))
     if cfg.get("enable_weworkremotely", True):
-        results.extend(fetch_weworkremotely(client))
+        results.extend(fetch_weworkremotely(client, cfg=cfg))
     if cfg.get("enable_hackernews", True):
-        results.extend(fetch_hackernews_jobs(client))
+        results.extend(fetch_hackernews_jobs(client, timeout_sec=timeout_sec))
 
     gh_slugs = cfg.get("greenhouse_boards", [])
     if gh_slugs:
-        results.extend(fetch_greenhouse_boards(client, gh_slugs))
+        results.extend(fetch_greenhouse_boards(client, gh_slugs, timeout_sec=timeout_sec))
 
     lever_slugs = cfg.get("lever_boards", [])
     if lever_slugs:
-        results.extend(fetch_lever_boards(client, lever_slugs))
+        results.extend(fetch_lever_boards(client, lever_slugs, timeout_sec=timeout_sec))
 
     logger.info("Direct API/RSS/ATS fetched %d total raw items.", len(results))
     return results
