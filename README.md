@@ -1,5 +1,3 @@
-# 📄 README.md — Full Rewrite (Professional)
-
 <div align="center">
 
 # 🛰️ RemoteJob AI Radar
