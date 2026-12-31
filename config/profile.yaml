@@ -31,11 +31,10 @@ scoring:
   state_retention_days: 30
 
 prefilter:
-  # Diperluas agar judul dengan istilah setara (openai, chatbot, automation, integration, dll.) tidak terbuang
   title_include_patterns:
-    - "\\b(ai|llm|rag|genai|generative|machine learning|ml|nlp|agent|agentic|prompt|forward deployed|applied scientist|inference|embedding|vector|model|context|openai|anthropic|gemini|langchain|chatbot|conversational|automation|integration|evaluation|evaluator|trainer|training|rlhf|rater|annotation|data entry|data specialist|data clerk|research)\\b"
+    - "\\b(ai|llm|rag|genai|generative|machine learning|ml|nlp|agent|agentic|prompt|forward deployed|applied scientist|inference|embedding|vector|model|context|openai|anthropic|gemini|langchain|chatbot|conversational|automation|integration|evaluation|evaluator|trainer|training|rlhf|rater|annotation|annotator|domain expert|data entry|data specialist|data clerk|research)\\b"
   include_patterns:
-    - "\\b(ai|llm|rag|genai|generative ai|agentic|ai agent|langchain|llamaindex|vector|embedding|ollama|vllm|context engineering|prompt engineer|nlp|mlops|ai engineer|ai architect|ai systems|openai|anthropic|fastapi|chatbot|semantic search|webhook|automation|fact-check|fact-checking|rlhf|data entry|spreadsheet|spreadsheets|database|data verification|online research|will train)\\b"
+    - "\\b(ai|llm|rag|genai|generative ai|agentic|ai agent|langchain|llamaindex|vector|embedding|ollama|vllm|context engineering|prompt engineer|nlp|mlops|ai engineer|ai architect|ai systems|openai|anthropic|fastapi|chatbot|semantic search|webhook|automation|fact-check|fact-checking|rlhf|data entry|spreadsheet|spreadsheets|database|data verification|online research|will train|annotation|annotator|domain expert)\\b"
   exclude_patterns:
     - "\\b(us citizens? only|must reside in the us|us work authorization required|security clearance required|on-site only|onsite only)\\b"
 
@@ -60,7 +59,12 @@ direct_sources:
 
 search_dorking:
   enabled: true
-  max_results_per_query: 8
+  # Raised 8 → 15 (2026-12-31) to mitigate top-N starvation after switching
+  # SearXNG/DDGS time window to "week": relevance-ranked top-8 slots tend to
+  # stay stable across cycles (already-seen jobs keep occupying them). 15
+  # gives buffer slots 9-15 for new listings. Applies to BOTH SearXNG and
+  # DDGS fallback (same cfg key read by fetch_all_search_sources).
+  max_results_per_query: 15
   delay_seconds: 2.0
   queries:
     - 'site:boards.greenhouse.io ("AI Engineer" OR "LLM" OR "RAG" OR "AI Integration") ("remote" OR "worldwide")'
@@ -72,6 +76,15 @@ search_dorking:
     - '(site:remotive.com OR site:workingnomads.com OR site:wellfound.com) ("AI Trainer" OR "Prompt Evaluator" OR "RLHF" OR "Data Entry Specialist") "remote"'
     - '("DataAnnotation" OR "Outlier" OR "Telus International" OR "Appen" OR "Welocalize") ("AI" OR "Prompt" OR "Evaluator" OR "Rater") ("remote" OR "Asia" OR "worldwide")'
     - '("Part-Time" OR "Contract" OR "Flexible") ("Data Entry Clerk" OR "Data Entry Specialist" OR "Data Verification" OR "Online Research") ("remote" OR "Anywhere in the World")'
+
+    # --- AITraining.jobs direct-site dorking (added 2026-12-31) ---
+    - 'site:aitraining.jobs "AI Trainer" remote'
+    - 'site:aitraining.jobs "Data Entry"'
+    - 'site:aitraining.jobs "RLHF"'
+    - 'site:aitraining.jobs "Domain Expert"'
+    - 'site:aitraining.jobs "AI Evaluator"'
+    - 'site:aitraining.jobs "Indonesian"'
+
   freeserp:
     enabled: true
     base_url: "https://freeserp.ai/api.php"
@@ -102,9 +115,32 @@ search_dorking:
         - "AI Automation & Workflows"
         - "LLM & Prompt Tools"
 
+# --- Extractor settings (moved out of src/extractor.py, 2026-12-31) ---
+extractor:
+  max_chars: 3500                # deskripsi maksimum yang diteruskan ke LLM prompt
+  fetch_timeout_seconds: 12.0    # timeout httpx saat smart-fetch halaman job
+  min_extracted_length: 60       # panjang minimal hasil trafilatura agar dipakai (di bawah ini fallback)
+  min_description_length: 350    # ambang len(description) untuk bypass smart-fetch
+
+# --- LLM settings (moved out of src/ai_scorer.py, 2026-12-31) ---
 llm:
   timeout_seconds: 75.0
   max_retries: 3
+  # --- tuning constants (moved from ai_scorer.py module constants) ---
+  retry_after_default_seconds: 30      # fallback if HTTP 429 has no Retry-After header
+  outer_backoff_seconds: 8             # base for outer retry-loop backoff (8*attempt)
+  inter_batch_delay_seconds: 3.0       # sleep between batches
+  health_check_max_tokens: 10          # max tokens for the pre-flight health check
+  description_truncate_chars: 2500     # max description chars sent per job in LLM prompt
+
+# --- Notifier settings (moved out of src/notifier.py, 2026-12-31) ---
+notifier:
+  safe_message_length: 4000        # buffer below Telegram's 4096 limit
+  request_timeout_seconds: 15.0    # httpx timeout for Telegram API calls
+  card_pacing_seconds: 1.0         # sleep between cards (<= 1 msg/sec per chat)
+  max_429_retries: 3               # max retries on HTTP 429
+  default_retry_after_seconds: 30.0  # fallback if retry_after missing
+  max_retry_after_seconds: 90.0    # cap absurd retry_after values
 
 scraping:
   batch_size: 6

@@ -1,9 +1,12 @@
 from __future__ import annotations
+
 import html
 import logging
 from pathlib import Path
+
 import httpx
 import yaml
+
 from src.ai_scorer import check_llm_health, score_jobs_in_batches
 from src.extractor import enrich_job_description
 from src.fetchers.direct_apis import fetch_all_direct_sources
@@ -38,6 +41,9 @@ def main() -> None:
     min_score = int(scoring_cfg.get("min_score", 75))
     max_cards = int(scoring_cfg.get("max_cards_per_run", 8))
     max_candidates = int(scoring_cfg.get("max_candidates_per_run", 60))
+    # NOTE: batch_size is read from scraping.batch_size first, then
+    # scoring.batch_size as fallback. When profile.yaml has both keys,
+    # scraping takes precedence. TODO: consolidate to a single source.
     batch_size = int(scraping_cfg.get("batch_size", scoring_cfg.get("batch_size", 6)))
     retention_days = int(scoring_cfg.get("state_retention_days", 30))
 
@@ -52,18 +58,27 @@ def main() -> None:
             client, timeout_seconds=llm_timeout, max_retries=llm_max_retries
         )
         if not llm_ok:
+            # C-7 FIX: pesan halting yang jujur — lowongan selama periode ini
+            # TIDAK akan diproses (tidak di-fetch, tidak di-retry otomatis).
             alert = (
                 "🚨 <b>RemoteJob AI Radar — LLM Endpoint GAGAL</b>\n"
                 f"📡 <b>Status:</b> <code>{html.escape(llm_status)}</code>\n"
-                "⚠️ Siklus dihentikan sementara agar lowongan tidak terlewat. Cek API Key / nama model."
+                "⛔ <b>Siklus dihentikan SEBELUM fetching.</b>\n"
+                "⚠️ Lowongan yang terbit selama periode ini TIDAK akan diproses "
+                "(tidak di-fetch, tidak di-retry otomatis). Perbaiki endpoint "
+                "sebelum siklus cron berikutnya (tiap 3 jam)."
             )
             send_telegram_status(alert, client)
             raise RuntimeError(f"LLM Health Check failed: {llm_status}")
 
         # 1. Jalur Cepat (API/RSS/ATS) + 2. Jalur Pencarian (SearXNG + DDGS Fallback)
         raw_jobs: list[JobItem] = []
-        raw_jobs.extend(fetch_all_direct_sources(client, profile.get("direct_sources", {})))
-        raw_jobs.extend(fetch_all_search_sources(client, profile.get("search_dorking", {})))
+        raw_jobs.extend(
+            fetch_all_direct_sources(client, profile.get("direct_sources", {}))
+        )
+        raw_jobs.extend(
+            fetch_all_search_sources(client, profile.get("search_dorking", {}))
+        )
 
         # Deduplikasi dalam 1 siklus & buang yang sudah pernah dilihat
         unique_new: list[JobItem] = []
@@ -84,7 +99,9 @@ def main() -> None:
         exclude_patterns = prefilter_cfg.get("exclude_patterns", [])
 
         for job in unique_new:
-            if passes_prefilter(job, include_patterns, exclude_patterns, title_patterns):
+            if passes_prefilter(
+                job, include_patterns, exclude_patterns, title_patterns
+            ):
                 candidates.append(job)
             else:
                 state.mark_seen(job.url)
@@ -96,7 +113,8 @@ def main() -> None:
             summary = (
                 "🛰️ <b>RemoteJob AI Radar — Laporan Siklus</b>\n"
                 f"🟢 <b>Koneksi LLM:</b> <code>{html.escape(llm_status)}</code>\n"
-                f"🔎 <b>Dipindai:</b> {len(raw_jobs)} raw | {len(unique_new)} baru | 0 lolos pre-filter"
+                f"🔎 <b>Dipindai:</b> {len(raw_jobs)} raw | "
+                f"{len(unique_new)} baru | 0 lolos pre-filter"
             )
             send_telegram_status(summary, client)
             logger.info("No matching candidates this cycle. State saved.")
@@ -106,24 +124,29 @@ def main() -> None:
         total_candidates = len(candidates)
         if total_candidates > max_candidates:
             logger.info(
-                "Capping candidates from %d to %d for this cycle (sisanya diproses siklus berikutnya).",
+                "Capping candidates from %d to %d for this cycle "
+                "(sisanya diproses siklus berikutnya).",
                 total_candidates,
                 max_candidates,
             )
             candidates = candidates[:max_candidates]
 
         # 4. Smart Fetch (HTML -> Markdown via Trafilatura, fallback ke snippet)
-        # Wrap per-job agar satu crash tidak menghentikan seluruh enrichment
         enriched: list[JobItem] = []
         for job in candidates:
             try:
                 enriched_job = enrich_job_description(job, client)
                 enriched.append(enriched_job)
             except Exception as exc:
-                logger.warning("Enrichment failed for %s (%s); using original snippet.", job.url, exc)
-                enriched.append(job)  # gunakan job dengan description asli
+                logger.warning(
+                    "Enrichment failed for %s (%s); using original snippet.",
+                    job.url,
+                    exc,
+                )
+                enriched.append(job)
 
-        # 5. Kurasi & Scoring Batch via Gemini OpenAI-Compatible Endpoint (dengan Fallback)
+        # 5. Kurasi & Scoring Batch via Gemini OpenAI-Compatible Endpoint
+        #    (dengan Fallback)
         scored_map, processed_ids, last_model = score_jobs_in_batches(
             enriched,
             profile,
@@ -142,23 +165,47 @@ def main() -> None:
             if scored and scored.score >= min_score:
                 matched_pairs.append((job, scored))
 
-        logger.info("Qualified jobs (score >= %d): %d", min_score, len(matched_pairs))
+        logger.info(
+            "Qualified jobs (score >= %d): %d", min_score, len(matched_pairs)
+        )
+
+        # === C-3 FIX: Persist state BEFORE any Telegram calls ===
+        # Tradeoff: if Telegram fails, the user won't be notified for these
+        # jobs — but state is already saved so they will NOT be re-notified
+        # in subsequent cycles (avoids duplicate spam). Conversely, if this
+        # save() raises, the exception propagates before any Telegram call,
+        # so no notification goes out on a stale state — next cycle will
+        # retry cleanly.
+        state.save()
+        logger.info("State persisted before Telegram notification.")
 
         # 6. Kirim Laporan Status Koneksi LLM + Ringkasan ke Telegram
         summary = (
             "🛰️ <b>RemoteJob AI Radar — Laporan Siklus</b>\n"
             f"🟢 <b>Koneksi LLM:</b> <code>{html.escape(llm_status)}</code>\n"
             f"🧠 <b>Model Scoring:</b> <code>{html.escape(last_model)}</code>\n"
-            f"🔎 <b>Dipindai:</b> {len(raw_jobs)} raw | {len(candidates)}/{total_candidates} diproses | <b>{len(matched_pairs)} cocok (skor ≥ {min_score})</b>"
+            f"🔎 <b>Dipindai:</b> {len(raw_jobs)} raw | "
+            f"{len(candidates)}/{total_candidates} diproses | "
+            f"<b>{len(matched_pairs)} cocok (skor ≥ {min_score})</b>"
         )
         send_telegram_status(summary, client)
 
         # 7. Pengiriman Kartu Lowongan Telegram
         if matched_pairs:
-            send_telegram_cards(matched_pairs, client, max_cards=max_cards)
+            sent_count = send_telegram_cards(
+                matched_pairs, client, max_cards=max_cards
+            )
+            expected_cards = min(len(matched_pairs), max_cards)
+            if sent_count < expected_cards:
+                logger.warning(
+                    "Telegram delivery incomplete: %d/%d cards sent. "
+                    "State already persisted — these jobs will NOT be "
+                    "re-notified in future cycles.",
+                    sent_count,
+                    expected_cards,
+                )
 
-    state.save()
-    logger.info("Radar cycle complete. State updated.")
+    logger.info("Radar cycle complete.")
 
 
 if __name__ == "__main__":

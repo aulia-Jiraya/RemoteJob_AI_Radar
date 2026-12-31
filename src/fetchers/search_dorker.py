@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeou
 from datetime import datetime, timedelta, timezone
 import httpx
 from src.models import JobItem
+from src.state import normalize_url
 
 logger = logging.getLogger(__name__)
 
@@ -15,9 +16,65 @@ try:
 except ImportError:
     from duckduckgo_search import DDGS  # type: ignore
 
+# ---------------------------------------------------------------------------
+# SearXNG reliability detection (2-layer) — added after empirical evidence
+# that SearXNG's Google engine returns redirect URLs like
+# "http://url/?opi=89978449&q=CAES...", which are non-usable garbage.
+# ---------------------------------------------------------------------------
+SEARXNG_PRIMARY_ENGINES = frozenset({
+    "bing", "duckduckgo", "brave", "qwant", "google",
+})
+
+SEARXNG_UNRESPONSIVE_LOG_CAP = 500
+
+# ---------------------------------------------------------------------------
+# Search freshness window (changed 2026-12-31: day → week).
+# Rationale: cron runs every 3h, but Google/Bing indexing lag for freshly
+# published job pages can be 1-2 days. With a 24h window, a job posted on
+# Friday and indexed on Monday would fall out of the window forever.
+# A 7-day window closes that coverage gap.
+#
+# NOTE: widening the window means the result pool per query is ~7x larger.
+# Because search engines rank by relevance (not freshness), the top-N
+# results may be *stable* across cycles — previously-seen jobs would keep
+# occupying the top slots and starve new listings. Mitigation: raise
+# `search_dorking.max_results_per_query` in config/profile.yaml (see
+# follow-up recommendation after this patch).
+# ---------------------------------------------------------------------------
+SEARXNG_TIME_RANGE = "week"   # was "day"
+DDGS_TIMELIMIT = "w"          # was "d" — keep both paths aligned
+
 
 def _make_id(url: str) -> str:
     return f"search_{hashlib.sha1(url.encode('utf-8')).hexdigest()[:10]}"
+
+
+def _parse_unresponsive_engines(raw) -> list[tuple[str, str]]:
+    """
+    Parse SearXNG JSON field 'unresponsive_engines' into (name, reason) pairs.
+
+    Standard SearXNG delivers list-of-lists: [["google", "CAPTCHA"], ...].
+    Some versions / forks deliver list-of-dicts. We tolerate both. Missing
+    or malformed field yields [] (no failure info available).
+    """
+    if not raw:
+        return []
+    out: list[tuple[str, str]] = []
+    for entry in raw:
+        try:
+            if isinstance(entry, dict):
+                name = str(entry.get("name") or entry.get("engine") or "").strip()
+                reason = str(entry.get("error") or entry.get("reason") or "").strip()
+            elif isinstance(entry, (list, tuple)):
+                name = str(entry[0]).strip() if len(entry) >= 1 else ""
+                reason = str(entry[1]).strip() if len(entry) >= 2 else ""
+            else:
+                continue
+            if name:
+                out.append((name.lower(), reason[:200]))
+        except Exception:
+            continue
+    return out
 
 
 def _query_searxng(
@@ -26,46 +83,113 @@ def _query_searxng(
     query: str,
     max_results: int,
 ) -> list[JobItem]:
+    """
+    Query SearXNG JSON API with 2-layer reliability detection:
+
+    LAYER 1 (unresponsive_engines):
+      If SearXNG reports that every primary engine (google/bing/duckduckgo/
+      brave/qwant) is unresponsive (CAPTCHA / access denied / too many
+      requests), return [] regardless of what's in results[].
+
+    LAYER 2 (normalize_url filter):
+      SearXNG's Google engine can return redirect URLs such as
+      "http://url/?opi=89978449&q=CAES...". Those normalize to "" and are
+      filtered out. If nothing valid survives AND there were raw results,
+      return [] so the DDGS fallback in fetch_all_search_sources triggers.
+
+    Also applies a 7-day freshness window (SEARXNG_TIME_RANGE) so jobs with
+    slow indexing lag are not permanently missed.
+    """
     jobs: list[JobItem] = []
     endpoint = f"{base_url.rstrip('/')}/search"
     params = {
         "q": query,
         "format": "json",
-        "time_range": "day",
+        "time_range": SEARXNG_TIME_RANGE,
         "language": "en",
     }
     resp = client.get(endpoint, params=params, timeout=20.0)
     resp.raise_for_status()
     payload = resp.json()
-    for item in payload.get("results", [])[:max_results]:
+
+    # ---------- LAYER 1: unresponsive_engines ----------
+    unresponsive = _parse_unresponsive_engines(payload.get("unresponsive_engines"))
+    if unresponsive:
+        logger.info(
+            "SearXNG unresponsive_engines: %s",
+            str(unresponsive)[:SEARXNG_UNRESPONSIVE_LOG_CAP],
+        )
+
+    failed_names = {name for name, _ in unresponsive}
+    if SEARXNG_PRIMARY_ENGINES.issubset(failed_names):
+        logger.warning(
+            "SearXNG: ALL primary engines unresponsive (%s). "
+            "Treating result as empty → DDGS fallback will trigger.",
+            sorted(failed_names),
+        )
+        return []
+
+    # ---------- LAYER 2: normalize_url filter ----------
+    raw_results = payload.get("results") or []
+    garbage_count = 0
+    for item in raw_results[:max_results]:
         url = item.get("url", "")
         title = item.get("title", "")
         if not url or not title:
             continue
+
+        normalized = normalize_url(url)
+        if not normalized:
+            garbage_count += 1
+            continue
+
         jobs.append(
             JobItem(
-                job_id=_make_id(url),
+                job_id=_make_id(normalized),
                 title=title,
                 company="Via Search",
-                url=url,
+                url=normalized,
                 source="SearXNG Dork",
                 location="Check JD",
                 description=item.get("content", title),
                 needs_smart_fetch=True,
             )
         )
+
+    if garbage_count:
+        logger.warning(
+            "SearXNG: filtered out %d garbage URL(s) that failed "
+            "normalize_url (e.g. Google redirect /url?q=...).",
+            garbage_count,
+        )
+
+    if not jobs and raw_results:
+        logger.warning(
+            "SearXNG returned %d raw result(s) but 0 usable after "
+            "normalization → treating as empty → DDGS fallback will trigger.",
+            len(raw_results),
+        )
+
     return jobs
 
 
 def _query_ddgs(query: str, max_results: int, timeout_sec: float = 15.0) -> list[JobItem]:
     """
     Run DDGS search in a thread with explicit timeout.
-    DDGS library doesn't expose timeout, so we enforce it via ThreadPoolExecutor.
+
+    IMPORTANT: we deliberately do NOT use ``with ThreadPoolExecutor() as ex``
+    because the context manager's __exit__ calls shutdown(wait=True) which
+    blocks until the worker thread finishes — defeating the timeout entirely.
+    We call shutdown(wait=False) explicitly in a finally block.
+
+    timelimit is DDGS_TIMELIMIT ("w"), aligned with SEARXNG_TIME_RANGE.
     """
     def _ddgs_search() -> list[JobItem]:
         jobs: list[JobItem] = []
         with DDGS() as ddgs:
-            results = ddgs.text(query, timelimit="d", max_results=max_results) or []
+            results = ddgs.text(
+                query, timelimit=DDGS_TIMELIMIT, max_results=max_results
+            ) or []
             for item in results:
                 url = item.get("href") or item.get("url", "")
                 title = item.get("title", "")
@@ -85,16 +209,18 @@ def _query_ddgs(query: str, max_results: int, timeout_sec: float = 15.0) -> list
                 )
         return jobs
 
+    executor = ThreadPoolExecutor(max_workers=1)
     try:
-        with ThreadPoolExecutor(max_workers=1) as executor:
-            future = executor.submit(_ddgs_search)
-            return future.result(timeout=timeout_sec)
+        future = executor.submit(_ddgs_search)
+        return future.result(timeout=timeout_sec)
     except FuturesTimeoutError:
         logger.warning("DDGS search timeout after %.1fs for query: %s", timeout_sec, query)
         return []
     except Exception as exc:
         logger.warning("DDGS search failed for query '%s': %s", query, exc)
         return []
+    finally:
+        executor.shutdown(wait=False, cancel_futures=True)
 
 
 def _query_freeserp_web(

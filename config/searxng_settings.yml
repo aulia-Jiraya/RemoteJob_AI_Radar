@@ -4,6 +4,14 @@ general:
   instance_name: "RemoteJob_AI_Radar_Ephemeral"
   enable_metrics: false
 
+outgoing:
+  # Raised from SearXNG's default (typically 2–4s depending on version).
+  # The previous short window caused engines (google/bing/qwant) to be
+  # marked unresponsive before they could answer, producing empty result
+  # sets that look "successful" but contain nothing usable.
+  # 10s gives slow engines room to respond while still bounding each query.
+  request_timeout: 10.0
+
 search:
   safe_search: 0
   autocomplete: ""

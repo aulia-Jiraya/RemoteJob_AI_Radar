@@ -9,10 +9,24 @@ on:
 permissions:
   contents: write
 
+# Prevent overlapping runs: cron ticks and manual workflow_dispatch can collide,
+# and any overlap would race on data/seen_jobs.json (both runs would compute
+# from the same base state and one push would clobber the other). With
+# cancel-in-progress: false, a queued run waits for the active one to finish
+# instead of being cancelled mid-commit.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   run-radar:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    # Raised from 25 → 45 minutes.
+    # Worst-case (all 17 batches hit LLM retry cascade): ~82 min — will still
+    # hit the cap. But the realistic case is < 15 min; 45 min gives comfortable
+    # headroom for one full retry cycle (batch + one fallback cascade) while
+    # still cutting off truly stuck runners to limit Actions minutes burn.
+    timeout-minutes: 45
 
     steps:
       - name: Checkout repository
@@ -31,11 +45,40 @@ jobs:
 
       - name: Start ephemeral SearXNG container (JSON enabled)
         run: |
+          # -----------------------------------------------------------------
+          # SEARXNG IMAGE PINNED (was: searxng/searxng:latest)
+          # -----------------------------------------------------------------
+          # :latest is a mutable tag — two runs on different days can pull
+          # different builds. A breaking change in SearXNG (e.g. JSON
+          # response shape, unresponsive_engines field) could break the
+          # pipeline overnight without any change on our side.
+          #
+          # The tag below is a dated+commit rollout tag from Docker Hub
+          # (format: YYYY.MM.DD-<commit-sha>) — effectively immutable: the
+          # tag name embeds the commit, so re-pushing the same name would
+          # mean publishing a different image under an existing tag (never
+          # done in practice by searxngrobot).
+          #
+          # HOW TO UPDATE (do this deliberately, not automatically):
+          #   1. Visit https://hub.docker.com/r/searxng/searxng/tags
+          #   2. Pick the newest dated tag (ignore "latest")
+          #   3. Replace the tag in the docker run line below
+          #   4. Commit — one-line change, easy to review/revert
+          #
+          # Alternative (stronger pin, digest):
+          #   docker pull searxng/searxng:2026.12.19-d32e8c0b9
+          #   docker inspect --format='{{index .RepoDigests 0}}' \
+          #     searxng/searxng:2026.12.19-d32e8c0b9
+          #   → replace the tag with the printed @sha256:<digest>
+          # (Used tag-pin here because a full, verified digest could not be
+          # confirmed from tag listings alone — a truncated digest is worse
+          # than no digest. Tag-pin is verified and still reproducible.)
+          # -----------------------------------------------------------------
           docker run -d \
             --name searxng-radar \
             -p 8080:8080 \
             -v "${{ github.workspace }}/config/searxng_settings.yml:/etc/searxng/settings.yml:ro" \
-            searxng/searxng:latest
+            searxng/searxng:2026.12.19-d32e8c0b9
 
           echo "Waiting for SearXNG to become ready..."
           for i in $(seq 1 20); do
@@ -68,7 +111,32 @@ jobs:
           if ! git diff --quiet data/seen_jobs.json; then
             git add data/seen_jobs.json
             git commit -m "chore: update seen_jobs.json [skip ci]"
-            git push
+
+            # Retry push up to 3 times. Non-fast-forward rejection can happen
+            # if another actor pushed while we were running (manual edit of
+            # seen_jobs.json by user, or a rogue concurrent run). On each
+            # retry, rebase on top of the latest origin before pushing again.
+            # This completes the C-3 state-persistence fix from main.py —
+            # without retry, a transient push failure leaves remote state
+            # stale even though save() worked locally.
+            for attempt in 1 2 3; do
+              if git push; then
+                echo "Push succeeded (attempt $attempt)."
+                break
+              fi
+              if [ "$attempt" = "3" ]; then
+                echo "Push failed after 3 attempts; state not persisted remotely."
+                exit 1
+              fi
+              echo "Push failed (attempt $attempt); fetching + rebasing on origin/${{ github.ref_name }}..."
+              git fetch origin
+              if ! git rebase "origin/${{ github.ref_name }}"; then
+                echo "Rebase failed; aborting."
+                git rebase --abort || true
+                exit 1
+              fi
+              sleep 5
+            done
           else
             echo "No changes to seen_jobs.json."
           fi
